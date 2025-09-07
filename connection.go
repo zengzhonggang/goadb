@@ -1,6 +1,9 @@
 package adb
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"net"
 	"time"
 )
@@ -8,6 +11,19 @@ import (
 type ADBConnection struct {
 	conn    net.Conn      // 网络连接
 	timeout time.Duration // 超时时间
+}
+
+func NewADBConnection(ctx context.Context, host string, port int, timeout time.Duration) (*ADBConnection, error) {
+	addr := fmt.Sprintf("%s:%d", host, port)
+	dialer := &net.Dialer{
+		Timeout: timeout,
+	}
+	conn, err := dialer.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, errors.New("Failed to connect to ADB server")
+	}
+	return &ADBConnection{conn: conn, timeout: timeout}, nil
+
 }
 
 func (c *ADBConnection) Close() error {
@@ -27,4 +43,8 @@ func (c *ADBConnection) Write(p []byte) error {
 	}
 	_, err := c.conn.Write(p)
 	return err
+}
+
+func (c *ADBConnection) SetTimeout(timeout time.Duration) {
+	c.timeout = timeout
 }
