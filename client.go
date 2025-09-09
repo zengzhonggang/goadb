@@ -2,6 +2,7 @@ package adb
 
 import (
 	"context"
+	"errors"
 	"log"
 	"strings"
 	"time"
@@ -14,11 +15,8 @@ type ADBClientConfig struct {
 
 // ADB Client
 type ADBClient struct {
-	config *ADBClientConfig
-	conn   *ADBConnection
-	proto  *ADBProtocol
-
-	connected bool
+	config  *ADBClientConfig
+	devices map[string]*Device
 }
 
 func NewClient() (*ADBClient, error) {
@@ -27,75 +25,94 @@ func NewClient() (*ADBClient, error) {
 		Port: 5037,
 	}
 	client := &ADBClient{
-		config: config,
+		config:  config,
+		devices: make(map[string]*Device),
 	}
 	return client, nil
 }
-func (c *ADBClient) Connect(ctx context.Context) error {
-	if c.connected {
-		return nil
-	}
+
+func (c *ADBClient) generateADBConnection(ctx context.Context) (*ADBConnection, error) {
 	conn, err := NewADBConnection(ctx, c.config.Host, c.config.Port, 5*time.Second)
 	if err != nil {
-		log.Println("Failed to connect to ADB server")
-		return err
+		return nil, err
 	}
-	c.conn = conn
-	c.proto = NewADBProtocol(c.conn, 5*time.Second)
-	// _, err = c.proto.SendCommand(ctx, "host:transport-all")
-	_, err = c.proto.SendCommand(ctx, "host:devices")
-	if err != nil {
-		return err
-	}
-	c.connected = true
-	return nil
+	return conn, nil
 }
 
-func (c *ADBClient) Disconnect(ctx context.Context) error {
-	if !c.connected {
-		return nil
-	}
-	_, err := c.proto.SendCommand(ctx, "host:disconnect")
-	if err != nil {
-		return err
-	}
-	c.connected = false
-	return c.conn.Close()
-
+func (c *ADBClient) generateADBProtocol(conn *ADBConnection) *ADBProtocol {
+	protocol := NewADBProtocol(conn, 5*time.Second)
+	return protocol
 }
 
 func (c *ADBClient) ListDevices(ctx context.Context) ([]DeviceInfo, error) {
-	output, err := c.proto.SendCommand(ctx, "host:devices")
+	conn, err := c.generateADBConnection(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	proto := c.generateADBProtocol(conn)
+	output, err := proto.SendCommand(ctx, "host:devices-l", true)
 	if err != nil {
 		log.Println(err)
 		return nil, err
 	}
 	return parseDeviceList(output), nil
-
 }
 
-// func (c *ADBClient) GetDevice(ctx context.Context, serial string) (Device, error) {
+func (c *ADBClient) GetDevice(ctx context.Context, serial string) (*Device, error) {
+	if serial == "" {
+		return nil, errors.New("Serial cannot be empty")
+	}
 
-// }
+	// 如果设备实例已经存在，直接返回复用
+	if device, ok := c.devices[serial]; ok && device != nil {
+		return device, nil
+	}
 
-func (c *ADBClient) IsConnected(ctx context.Context) bool {
-	return c.connected
+	// 检查设备是否存在
+	devices, _ := c.ListDevices(ctx)
+	deviceExists := false
+	for _, device := range devices {
+		if device.Serial == serial {
+			deviceExists = true
+			break
+		}
+	}
+
+	if !deviceExists {
+		return nil, errors.New("Device not found")
+	}
+
+	// 创建设备实例（支持连接复用）
+	deviceIns, err := NewDevice(serial, c)
+	if err != nil {
+		return nil, err
+	}
+
+	// 缓存设备实例
+	c.devices[serial] = deviceIns
+	return deviceIns, nil
 }
 
 func parseDeviceList(output string) []DeviceInfo {
 	var devices []DeviceInfo
-	for _, line := range strings.Split(output, "\n") {
-		if line == "" {
+	lines := strings.Split(strings.TrimSpace(output), "\n")
+	for _, line := range lines {
+		parts := strings.Fields(line)
+		if len(parts) < 2 {
 			continue
 		}
-		device := DeviceInfo{}
-		fields := strings.Fields(line)
-		device.DeviceId = fields[0]
-		device.Model = fields[1]
-		device.Status = fields[2]
+		device := DeviceInfo{
+			Serial: parts[0],
+			Status: parts[1],
+		}
+		// 解析额外信息
+		for _, p := range parts[2:] {
+			if strings.HasPrefix(p, "model:") {
+				device.Model = strings.TrimPrefix(p, "model:")
+			}
+		}
 		devices = append(devices, device)
 	}
-	log.Printf("Found %d devices ", len(devices))
-	log.Println(devices)
 	return devices
 }

@@ -11,6 +11,10 @@ import (
 type ADBConnection struct {
 	conn    net.Conn      // 网络连接
 	timeout time.Duration // 超时时间
+
+	host string
+	port int
+	ctx  context.Context
 }
 
 func NewADBConnection(ctx context.Context, host string, port int, timeout time.Duration) (*ADBConnection, error) {
@@ -22,7 +26,7 @@ func NewADBConnection(ctx context.Context, host string, port int, timeout time.D
 	if err != nil {
 		return nil, errors.New("Failed to connect to ADB server")
 	}
-	return &ADBConnection{conn: conn, timeout: timeout}, nil
+	return &ADBConnection{conn: conn, timeout: timeout, host: host, port: port, ctx: ctx}, nil
 
 }
 
