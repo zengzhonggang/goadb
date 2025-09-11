@@ -3,6 +3,7 @@ package adb
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"strings"
 	"time"
@@ -80,7 +81,31 @@ func (c *ADBClient) GetDevice(ctx context.Context, serial string) (*Device, erro
 	}
 
 	if !deviceExists {
-		return nil, errors.New("Device not found")
+		// 设备不存在时，尝试让adb服务器重新搜索设备
+		log.Printf("Device %s not found, attempting to refresh device list", serial)
+
+		// 发送 host:devices 命令刷新设备列表
+		err := c.refreshDeviceList(ctx)
+		if err != nil {
+			log.Printf("Failed to refresh device list: %v", err)
+		}
+
+		// 再次检查设备是否存在
+		devices, err = c.ListDevices(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("failed to list devices after refresh: %v", err)
+		}
+
+		for _, device := range devices {
+			if device.Serial == serial {
+				deviceExists = true
+				break
+			}
+		}
+
+		if !deviceExists {
+			return nil, fmt.Errorf("device '%s' not found after refresh. Make sure the device is connected and USB debugging is enabled", serial)
+		}
 	}
 
 	// 创建设备实例（支持连接复用）
@@ -115,4 +140,128 @@ func parseDeviceList(output string) []DeviceInfo {
 		devices = append(devices, device)
 	}
 	return devices
+}
+
+// refreshDeviceList 刷新设备列表，让adb服务器重新扫描设备
+func (c *ADBClient) refreshDeviceList(ctx context.Context) error {
+	conn, err := c.generateADBConnection(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+
+	proto := c.generateADBProtocol(conn)
+	// 发送 host:devices 命令触发设备扫描
+	_, err = proto.SendCommand(ctx, "host:devices", false)
+	if err != nil {
+		log.Printf("Failed to refresh device list: %v", err)
+		return err
+	}
+
+	log.Println("Device list refreshed")
+	return nil
+}
+
+// WaitForDevice 等待指定设备上线
+func (c *ADBClient) WaitForDevice(ctx context.Context, serial string, maxWait time.Duration) error {
+	if serial == "" {
+		return errors.New("Serial cannot be empty")
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, maxWait)
+	defer cancel()
+
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+
+	log.Printf("Waiting for device %s to come online...", serial)
+
+	for {
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("timeout waiting for device '%s' to come online", serial)
+		case <-ticker.C:
+			devices, err := c.ListDevices(ctx)
+			if err != nil {
+				log.Printf("Failed to list devices while waiting: %v", err)
+				continue
+			}
+
+			for _, device := range devices {
+				if device.Serial == serial && device.Status == "device" {
+					log.Printf("Device %s is now online", serial)
+					return nil
+				}
+			}
+		}
+	}
+}
+
+// ConnectDevice 连接网络设备，类似 adb connect 命令
+func (c *ADBClient) ConnectDevice(ctx context.Context, host string, port int) error {
+	if host == "" {
+		return errors.New("Host cannot be empty")
+	}
+	if port <= 0 {
+		return errors.New("Port must be positive")
+	}
+
+	conn, err := c.generateADBConnection(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+
+	proto := c.generateADBProtocol(conn)
+	connectCmd := fmt.Sprintf("host:connect:%s:%d", host, port)
+
+	log.Printf("Connecting to device at %s:%d", host, port)
+
+	output, err := proto.SendCommand(ctx, connectCmd, true)
+	if err != nil {
+		return fmt.Errorf("failed to connect to device %s:%d: %v", host, port, err)
+	}
+
+	log.Printf("Connect result: %s", output)
+
+	// 检查连接结果
+	if strings.Contains(output, "connected") {
+		log.Printf("Successfully connected to %s:%d", host, port)
+		return nil
+	} else if strings.Contains(output, "already connected") {
+		log.Printf("Device %s:%d is already connected", host, port)
+		return nil
+	} else {
+		return fmt.Errorf("failed to connect to device %s:%d: %s", host, port, output)
+	}
+}
+
+// DisconnectDevice 断开设备连接，类似 adb disconnect 命令
+func (c *ADBClient) DisconnectDevice(ctx context.Context, serial string) error {
+	if serial == "" {
+		return errors.New("Serial cannot be empty")
+	}
+
+	conn, err := c.generateADBConnection(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+
+	proto := c.generateADBProtocol(conn)
+	disconnectCmd := fmt.Sprintf("host:disconnect:%s", serial)
+
+	log.Printf("Disconnecting device %s", serial)
+
+	output, err := proto.SendCommand(ctx, disconnectCmd, true)
+	if err != nil {
+		return fmt.Errorf("failed to disconnect device %s: %v", serial, err)
+	}
+
+	log.Printf("Disconnect result: %s", output)
+
+	// 从缓存中移除设备实例
+	delete(c.devices, serial)
+
+	return nil
 }

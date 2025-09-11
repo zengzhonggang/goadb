@@ -5,6 +5,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -103,6 +104,84 @@ func TestConnectionReuse(t *testing.T) {
 	err = device2.Click(540, 830, context.Background(), 10*time.Second)
 	if err != nil {
 		t.Fatalf("Failed to click with device2: %v", err)
+	}
+}
+
+// TestWaitForDevice 测试等待设备上线功能
+func TestWaitForDevice(t *testing.T) {
+	client, err := NewClient()
+	if err != nil {
+		t.Fatalf("Failed to create client: %v", err)
+	}
+
+	// 测试等待已连接的设备
+	devices, err := client.ListDevices(context.Background())
+	if err != nil {
+		t.Fatalf("Failed to list devices: %v", err)
+	}
+
+	if len(devices) > 0 {
+		err = client.WaitForDevice(context.Background(), devices[0].Serial, 5*time.Second)
+		if err != nil {
+			t.Fatalf("Failed to wait for existing device: %v", err)
+		}
+		t.Logf("Successfully waited for device: %s", devices[0].Serial)
+	} else {
+		t.Skip("No devices connected, skipping WaitForDevice test")
+	}
+}
+
+// TestConnectDevice 测试网络设备连接功能
+func TestConnectDevice(t *testing.T) {
+	client, err := NewClient()
+	if err != nil {
+		t.Fatalf("Failed to create client: %v", err)
+	}
+
+	// 测试连接到本地设备（这通常会失败，但我们可以测试命令是否正确发送）
+	err = client.ConnectDevice(context.Background(), "127.0.0.1", 5555)
+	if err != nil {
+		// 连接失败是正常的，因为可能没有设备在监听该端口
+		t.Logf("Connect failed as expected: %v", err)
+	} else {
+		t.Logf("Successfully connected to 127.0.0.1:5555")
+	}
+}
+
+// TestDisconnectDevice 测试设备断开功能
+func TestDisconnectDevice(t *testing.T) {
+	client, err := NewClient()
+	if err != nil {
+		t.Fatalf("Failed to create client: %v", err)
+	}
+
+	// 测试断开不存在的设备连接
+	err = client.DisconnectDevice(context.Background(), "127.0.0.1:5555")
+	if err != nil {
+		// 断开不存在的设备连接通常会失败，这是正常的
+		t.Logf("Disconnect failed as expected: %v", err)
+	} else {
+		t.Logf("Successfully disconnected 127.0.0.1:5555")
+	}
+}
+
+// TestGetDeviceWithRefresh 测试获取设备时的刷新功能
+func TestGetDeviceWithRefresh(t *testing.T) {
+	client, err := NewClient()
+	if err != nil {
+		t.Fatalf("Failed to create client: %v", err)
+	}
+
+	// 测试获取不存在的设备，应该触发刷新逻辑
+	_, err = client.GetDevice(context.Background(), "nonexistent-device")
+	if err == nil {
+		t.Error("Expected error when getting nonexistent device")
+	} else {
+		t.Logf("Expected error occurred: %v", err)
+		// 验证错误消息包含预期的内容（可能是连接失败或设备未找到）
+		if !strings.Contains(err.Error(), "not found after refresh") && !strings.Contains(err.Error(), "Failed to connect to ADB server") {
+			t.Errorf("Expected error message to contain 'not found after refresh' or 'Failed to connect to ADB server', got: %s", err.Error())
+		}
 	}
 }
 

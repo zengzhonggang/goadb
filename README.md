@@ -34,6 +34,115 @@ import (
     "context"
     "fmt"
     "log"
+    "strings"
+    "time"
+
+    "github.com/zengzhonggang/goadb"
+)
+
+func main() {
+    // 创建 ADB 客户端
+    client, err := adb.NewClient()
+    if err != nil {
+        log.Fatalf("创建 ADB 客户端失败: %v", err)
+    }
+
+    // 设置超时上下文
+    ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+    defer cancel()
+
+    deviceSerial := "127.0.0.1:5555" // 目标设备序列号
+
+    // 智能设备获取 - 包含自动连接功能
+    device, err := getOrConnectDevice(client, ctx, deviceSerial)
+    if err != nil {
+        log.Fatalf("无法获取或连接到设备: %v", err)
+    }
+
+    fmt.Printf("成功连接到设备: %s\n", device.Serial)
+
+    // 执行设备操作
+    err = device.Click(540, 830, ctx, 5*time.Second)
+    if err != nil {
+        log.Fatalf("点击操作失败: %v", err)
+    }
+
+    fmt.Println("点击操作执行成功！")
+}
+
+// getOrConnectDevice 智能获取设备，如果设备不存在则尝试连接
+func getOrConnectDevice(client *adb.ADBClient, ctx context.Context, serial string) (*adb.Device, error) {
+    // 首先尝试直接获取设备（内置了自动刷新功能）
+    device, err := client.GetDevice(ctx, serial)
+    if err == nil {
+        return device, nil
+    }
+
+    fmt.Printf("设备 %s 未找到，尝试连接...\n", serial)
+
+    // 如果是网络设备格式（包含:），尝试网络连接
+    if strings.Contains(serial, ":") {
+        parts := strings.Split(serial, ":")
+        if len(parts) == 2 {
+            host := parts[0]
+            port := 5555 // 默认端口
+            if parts[1] != "" {
+                // 这里可以解析端口号，简化示例使用默认值
+            }
+
+            // 尝试连接网络设备
+            fmt.Printf("尝试连接网络设备 %s:%d...\n", host, port)
+            err = client.ConnectDevice(ctx, host, port)
+            if err != nil {
+                return nil, fmt.Errorf("连接网络设备失败: %v", err)
+            }
+
+            // 等待设备上线
+            fmt.Println("等待设备上线...")
+            err = client.WaitForDevice(ctx, serial, 10*time.Second)
+            if err != nil {
+                return nil, fmt.Errorf("等待设备上线失败: %v", err)
+            }
+
+            // 再次尝试获取设备
+            device, err = client.GetDevice(ctx, serial)
+            if err != nil {
+                return nil, fmt.Errorf("连接后仍无法获取设备: %v", err)
+            }
+
+            fmt.Printf("成功连接网络设备: %s\n", serial)
+            return device, nil
+        }
+    }
+
+    // 对于 USB 设备，等待设备插入
+    fmt.Printf("等待 USB 设备 %s 连接...\n", serial)
+    err = client.WaitForDevice(ctx, serial, 30*time.Second)
+    if err != nil {
+        return nil, fmt.Errorf("等待 USB 设备失败: %v。请检查设备是否已连接并开启 USB 调试", err)
+    }
+
+    // 再次尝试获取设备
+    device, err = client.GetDevice(ctx, serial)
+    if err != nil {
+        return nil, fmt.Errorf("设备上线后仍无法获取: %v", err)
+    }
+
+    return device, nil
+}
+```
+
+### 简化使用示例
+
+如果你只需要基本功能，可以使用更简单的方式：
+
+```go
+package main
+
+import (
+    "context"
+    "fmt"
+    "log"
     "time"
 
     "github.com/zengzhonggang/goadb"
@@ -66,7 +175,7 @@ func main() {
         log.Fatal("未检测到任何连接的设备")
     }
 
-    // 获取第一个设备
+    // 获取第一个设备（内置自动刷新功能）
     device, err := client.GetDevice(ctx, devices[0].Serial)
     if err != nil {
         log.Fatalf("获取设备实例失败: %v", err)
@@ -109,6 +218,50 @@ device, err := client.GetDevice(ctx, serial)
 ```
 
 根据设备序列号获取设备操作实例。支持设备实例缓存和复用。
+
+**新功能**：如果设备不存在，会自动尝试刷新设备列表并重新搜索设备。
+
+#### 等待设备上线
+
+```go
+err := client.WaitForDevice(ctx, serial, maxWait)
+```
+
+等待指定设备上线，适用于自动化脚本中等待设备准备就绪的场景。
+
+**参数：**
+
+- `ctx` - 上下文，用于取消操作
+- `serial` - 设备序列号
+- `maxWait` - 最大等待时间
+
+#### 连接网络设备
+
+```go
+err := client.ConnectDevice(ctx, host, port)
+```
+
+连接网络设备，类似 `adb connect` 命令。
+
+**参数：**
+
+- `ctx` - 上下文
+- `host` - 设备 IP 地址
+- `port` - 端口号（通常是 5555）
+
+**注意**：网络设备连接需要先通过 USB 启用网络调试：
+
+```bash
+adb tcpip 5555
+```
+
+#### 断开设备连接
+
+```go
+err := client.DisconnectDevice(ctx, serial)
+```
+
+断开指定设备的连接，类似 `adb disconnect` 命令。
 
 ### Device
 
@@ -194,33 +347,38 @@ if err != nil {
 }
 ```
 
-### 设备连接检测
+### 设备连接和管理
 
 ```go
-func waitForDevice(client *adb.ADBClient, serial string, maxWait time.Duration) error {
-    ctx, cancel := context.WithTimeout(context.Background(), maxWait)
-    defer cancel()
-
-    ticker := time.NewTicker(time.Second)
-    defer ticker.Stop()
-
-    for {
-        select {
-        case <-ctx.Done():
-            return fmt.Errorf("等待设备超时")
-        case <-ticker.C:
-            devices, err := client.ListDevices(ctx)
-            if err != nil {
-                continue
-            }
-            for _, device := range devices {
-                if device.Serial == serial && device.Status == "device" {
-                    return nil
-                }
-            }
-        }
-    }
+// 等待设备上线
+err := client.WaitForDevice(ctx, "127.0.0.1:5555", 30*time.Second)
+if err != nil {
+    log.Printf("等待设备超时: %v", err)
+    return
 }
+
+// 连接网络设备
+err = client.ConnectDevice(ctx, "192.168.1.100", 5555)
+if err != nil {
+    log.Printf("连接网络设备失败: %v", err)
+} else {
+    log.Println("成功连接网络设备")
+}
+
+// 获取设备（包含自动刷新功能）
+device, err := client.GetDevice(ctx, "127.0.0.1:5555")
+if err != nil {
+    log.Printf("获取设备失败: %v", err)
+    return
+}
+
+// 使用完毕后断开连接
+defer func() {
+    err := client.DisconnectDevice(ctx, "127.0.0.1:5555")
+    if err != nil {
+        log.Printf("断开设备连接失败: %v", err)
+    }
+}()
 ```
 
 ## 架构设计
@@ -264,15 +422,43 @@ adb devices
 
 ### 2. 设备未找到
 
-**问题**：`Device not found`
+**问题**：`Device not found` 或 `device 'xxx' not found after refresh`
 
 **解决方案**：
 
 - 确保设备已连接并开启 USB 调试
 - 检查设备是否已授权：`adb devices`
 - 重新连接设备或重启 ADB 服务
+- 使用 `WaitForDevice` 方法等待设备上线
 
-### 3. 操作超时
+```go
+// 等待设备上线
+err := client.WaitForDevice(ctx, serial, 30*time.Second)
+if err != nil {
+    log.Printf("设备未上线: %v", err)
+}
+```
+
+### 3. 网络设备连接问题
+
+**问题**：网络设备连接失败
+
+**解决方案**：
+
+1. 确保设备和电脑在同一网络
+2. 先通过 USB 启用网络调试：
+
+```bash
+adb tcpip 5555
+```
+
+3. 再使用网络连接：
+
+```go
+err := client.ConnectDevice(ctx, "192.168.1.100", 5555)
+```
+
+### 4. 操作超时
 
 **问题**：点击或截图操作超时
 
@@ -281,6 +467,18 @@ adb devices
 - 增加超时时间
 - 检查设备响应速度
 - 确保设备未锁屏或处于休眠状态
+
+```go
+// 使用更长的超时时间
+ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+defer cancel()
+
+// 点击操作使用较短超时
+err := device.Click(100, 200, ctx, 10*time.Second)
+
+// 截图操作使用较长超时
+img, err := device.Screenshot(ctx, 15*time.Second)
+```
 
 ### 4. 截图失败
 
