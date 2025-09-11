@@ -14,16 +14,32 @@ type ADBClientConfig struct {
 	Port int
 }
 
+type ADBClientOption func(*ADBClientConfig)
+
 // ADB Client
 type ADBClient struct {
 	config  *ADBClientConfig
 	devices map[string]*Device
 }
 
-func NewClient() (*ADBClient, error) {
+func ClientWithHost(host string) ADBClientOption {
+	return func(config *ADBClientConfig) {
+		config.Host = host
+	}
+}
+func ClientWithPort(port int) ADBClientOption {
+	return func(config *ADBClientConfig) {
+		config.Port = port
+	}
+}
+
+func NewClient(options ...ADBClientOption) (*ADBClient, error) {
 	config := &ADBClientConfig{
 		Host: "127.0.0.1",
 		Port: 5037,
+	}
+	for _, option := range options {
+		option(config)
 	}
 	client := &ADBClient{
 		config:  config,

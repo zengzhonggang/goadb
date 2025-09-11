@@ -151,6 +151,8 @@ import (
 func main() {
     // 创建 ADB 客户端
     client, err := adb.NewClient()
+    // 可以指定host和port参数
+    // client, err := adb.NewClient(adb.ClientWithHost("192.168.1.100"), adb.ClientWithPort(5555))
     if err != nil {
         log.Fatalf("创建 ADB 客户端失败: %v", err)
     }
@@ -385,7 +387,7 @@ defer func() {
 
 项目采用分层架构设计：
 
-```
+```text
 应用层    │ 用户代码
 ─────────┼─────────────
 库层      │ ADBClient → Device
@@ -480,7 +482,7 @@ err := device.Click(100, 200, ctx, 10*time.Second)
 img, err := device.Screenshot(ctx, 15*time.Second)
 ```
 
-### 4. 截图失败
+### 5. 截图失败
 
 **问题**：截图返回空数据或解析失败
 
